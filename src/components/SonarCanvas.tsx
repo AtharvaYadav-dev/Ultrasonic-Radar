@@ -1,27 +1,52 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { CARRIER_INDEX, WINDOW_BINS } from '../audio/UltrasonicEngine';
+import {
+  MAX_RANGE_CM,
+  MIN_RANGE_CM,
+  RANGE_PROFILE_BINS,
+} from '../audio/UltrasonicEngine';
 import type { SonarFrame } from '../types/sonar';
 
 interface SonarCanvasProps {
   frameRef: React.MutableRefObject<SonarFrame | null>;
-  onPointerDemoMotion?: (energy: number, shiftBias: number) => void;
+  onPointerDemoMotion?: (
+    energy: number,
+    shiftBias: number,
+    rangeCm: number | null,
+  ) => void;
 }
 
+const INNER_RADIUS = 0.6;
 const MAX_RADIUS = 11.0;
-const RINGS = 36;
+const RINGS = 40;
 const SECTORS = 96;
 
-// 3D Waterfall ribbon trailing behind the sweeping beam
-const WATERFALL_SLICES = 44;
-const WATERFALL_COLS = 49; // maps Doppler bins [-48..+48] in step of 2
-const WATERFALL_ARC_RAD = Math.PI * 0.78; // ~140 degrees trailing arc
+// Curved vertical 3D Time-Range Waterfall Wall behind polar disc
+const WALL_ROWS = 48; // time history rows scrolling upward
+const WALL_COLS = RANGE_PROFILE_BINS; // 64 range/frequency columns
+const WALL_RADIUS = 12.6;
+const WALL_HEIGHT = 5.6;
 
+const RANGE_RING_MARKS_CM = [25, 50, 100, 150, 200];
+
+const COLOR_VOID = new THREE.Color('#041524');
 const COLOR_CYAN = new THREE.Color('#00f5d4');
-const COLOR_BLUE = new THREE.Color('#0ea5e9');
-const COLOR_DEEP = new THREE.Color('#052030');
+const COLOR_AMBER = new THREE.Color('#f59e0b');
 const COLOR_CRIMSON = new THREE.Color('#ff2a6d');
+
+function rangeCmToWorldRadius(cm: number): number {
+  const norm = Math.max(0, Math.min(1, cm / MAX_RANGE_CM));
+  return INNER_RADIUS + norm * (MAX_RADIUS - INNER_RADIUS);
+}
+
+function worldRadiusToRangeCm(rad: number): number {
+  const norm = (rad - INNER_RADIUS) / (MAX_RADIUS - INNER_RADIUS);
+  return Math.max(
+    MIN_RANGE_CM,
+    Math.min(MAX_RANGE_CM, norm * MAX_RANGE_CM),
+  );
+}
 
 function createGlowParticleTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -40,6 +65,60 @@ function createGlowParticleTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.needsUpdate = true;
   return tex;
+}
+
+function createRangeLabelSprite(text: string): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 160;
+  canvas.height = 56;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 160, 56);
+    ctx.fillStyle = 'rgba(3, 12, 22, 0.84)';
+    ctx.strokeStyle = 'rgba(0, 245, 212, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(12, 8, 136, 40, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '700 22px "JetBrains Mono", monospace';
+    ctx.fillStyle = '#00f5d4';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, 80, 29);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(1.35, 0.48, 1);
+  return sprite;
+}
+
+function applyThermalColor(
+  target: THREE.Color,
+  heat: number,
+  baseFactor = 0.25,
+): THREE.Color {
+  const h = Math.max(0, Math.min(1, heat));
+  if (h < 0.35) {
+    return target
+      .copy(COLOR_VOID)
+      .lerp(COLOR_CYAN, baseFactor + (h / 0.35) * (1 - baseFactor));
+  }
+  if (h < 0.68) {
+    return target
+      .copy(COLOR_CYAN)
+      .lerp(COLOR_AMBER, (h - 0.35) / 0.33);
+  }
+  return target
+    .copy(COLOR_AMBER)
+    .lerp(COLOR_CRIMSON, (h - 0.68) / 0.32);
 }
 
 export const SonarCanvas: React.FC<SonarCanvasProps> = ({
@@ -62,15 +141,14 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#03060c');
-    scene.fog = new THREE.FogExp2('#03060c', 0.022);
+    scene.fog = new THREE.FogExp2('#03060c', 0.019);
 
-    const camera = new THREE.PerspectiveCamera(48, width / height, 0.1, 120);
-    // Position adjusted cleanly for both mobile portrait and desktop wide
+    const camera = new THREE.PerspectiveCamera(48, width / height, 0.1, 140);
     const isPortrait = height > width;
     camera.position.set(
       0,
-      isPortrait ? 13.5 : 10.6,
-      isPortrait ? 15.8 : 13.4,
+      isPortrait ? 13.8 : 11.0,
+      isPortrait ? 16.5 : 14.0,
     );
 
     const renderer = new THREE.WebGLRenderer({
@@ -81,7 +159,7 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = 1.18;
     container.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -89,42 +167,75 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
     controls.dampingFactor = 0.065;
     controls.enablePan = false;
     controls.minDistance = 8.5;
-    controls.maxDistance = 28;
+    controls.maxDistance = 30;
     controls.minPolarAngle = 0.18;
     controls.maxPolarAngle = Math.PI * 0.46;
-    controls.target.set(0, 0.15, isPortrait ? 0.6 : 0.3);
+    controls.target.set(0, 0.5, isPortrait ? 0.3 : -0.2);
     controls.update();
 
     // -------------------------------------------------------------------------
-    // 1. Static Polar Radar Grid, Concentric Rings, Graduation Ticks & Emitter
+    // 1. Concentric Range Rings (25, 50, 100, 150, 200 cm) + Labels + Azimuth
     // -------------------------------------------------------------------------
     const gridGroup = new THREE.Group();
     scene.add(gridGroup);
 
-    const ringRadii = [2.2, 4.4, 6.6, 8.8, 11.0];
-    ringRadii.forEach((radius, idx) => {
+    const labelAngle = Math.PI * 0.34; // front-right spoke, easy to read
+    const labelSprites: THREE.Sprite[] = [];
+
+    RANGE_RING_MARKS_CM.forEach((cm) => {
+      const radius = rangeCmToWorldRadius(cm);
       const segs = 128;
       const pts: THREE.Vector3[] = [];
       for (let i = 0; i <= segs; i++) {
         const a = (i / segs) * Math.PI * 2;
-        pts.push(new THREE.Vector3(Math.cos(a) * radius, -0.02, Math.sin(a) * radius));
+        pts.push(
+          new THREE.Vector3(Math.cos(a) * radius, -0.02, Math.sin(a) * radius),
+        );
       }
       const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const isMajor = cm === 100 || cm === 200;
       const mat = new THREE.LineBasicMaterial({
-        color: idx === ringRadii.length - 1 ? 0x00f5d4 : 0x0b5b6b,
+        color: isMajor ? 0x00f5d4 : 0x0e6a7c,
         transparent: true,
-        opacity: idx === ringRadii.length - 1 ? 0.55 : 0.32,
+        opacity: isMajor ? 0.46 : 0.3,
       });
       gridGroup.add(new THREE.Line(geo, mat));
+
+      const sprite = createRangeLabelSprite(`${cm}cm`);
+      sprite.position.set(
+        Math.cos(labelAngle) * radius,
+        0.18,
+        Math.sin(labelAngle) * radius,
+      );
+      gridGroup.add(sprite);
+      labelSprites.push(sprite);
     });
 
-    // Outer degree graduation bezel
+    // Outer 250cm perimeter ring & degree ticks
+    const outerPts: THREE.Vector3[] = [];
+    for (let i = 0; i <= 128; i++) {
+      const a = (i / 128) * Math.PI * 2;
+      outerPts.push(
+        new THREE.Vector3(Math.cos(a) * MAX_RADIUS, -0.02, Math.sin(a) * MAX_RADIUS),
+      );
+    }
+    gridGroup.add(
+      new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(outerPts),
+        new THREE.LineBasicMaterial({
+          color: 0x00f5d4,
+          transparent: true,
+          opacity: 0.52,
+        }),
+      ),
+    );
+
     const tickPositions: number[] = [];
     for (let i = 0; i < 72; i++) {
       const a = (i / 72) * Math.PI * 2;
       const isMajor = i % 6 === 0;
       const rIn = 11.15;
-      const rOut = isMajor ? 11.65 : 11.38;
+      const rOut = isMajor ? 11.68 : 11.38;
       tickPositions.push(
         Math.cos(a) * rIn,
         -0.02,
@@ -134,13 +245,12 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
         Math.sin(a) * rOut,
       );
     }
-    // 12 radial azimuth spokes
     for (let i = 0; i < 12; i++) {
       const a = (i / 12) * Math.PI * 2;
       tickPositions.push(
-        Math.cos(a) * 0.55,
+        Math.cos(a) * INNER_RADIUS,
         -0.02,
-        Math.sin(a) * 0.55,
+        Math.sin(a) * INNER_RADIUS,
         Math.cos(a) * MAX_RADIUS,
         -0.02,
         Math.sin(a) * MAX_RADIUS,
@@ -157,12 +267,12 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
         new THREE.LineBasicMaterial({
           color: 0x00f5d4,
           transparent: true,
-          opacity: 0.25,
+          opacity: 0.24,
         }),
       ),
     );
 
-    // Center Ultrasonic Emitter Core
+    // Center Ultrasonic Emitter Beacon
     const emitterGroup = new THREE.Group();
     scene.add(emitterGroup);
 
@@ -171,13 +281,13 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
       color: 0x00f5d4,
       wireframe: true,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
     });
     const coreMesh = new THREE.Mesh(coreGeo, coreMat);
     coreMesh.position.y = 0.35;
     emitterGroup.add(coreMesh);
 
-    const coreHaloGeo = new THREE.RingGeometry(0.45, 0.56, 32);
+    const coreHaloGeo = new THREE.RingGeometry(0.46, 0.58, 32);
     coreHaloGeo.rotateX(-Math.PI / 2);
     const coreHaloMat = new THREE.MeshBasicMaterial({
       color: 0x00f5d4,
@@ -190,21 +300,21 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
     emitterGroup.add(coreHalo);
 
     // -------------------------------------------------------------------------
-    // 2. 3D Volumetric Sonar Radial Wave Field (Wireframe + Particles)
+    // 2. Persistent Phosphor Echo Trail + Thermal Heatmap Radial Mesh & Particles
     // -------------------------------------------------------------------------
     const vertexCount = RINGS * SECTORS;
     const wavePositions = new Float32Array(vertexCount * 3);
     const waveColors = new Float32Array(vertexCount * 3);
+    const phosphorHeat = new Float32Array(vertexCount); // decays over ~3 seconds
 
-    // Precompute polar lookup per vertex for fast 60fps updates
     const vertexRadius = new Float32Array(vertexCount);
     const vertexAngle = new Float32Array(vertexCount);
     const vertexCos = new Float32Array(vertexCount);
     const vertexSin = new Float32Array(vertexCount);
 
     for (let r = 0; r < RINGS; r++) {
-      const rNorm = (r + 1) / RINGS;
-      const rad = 0.55 + rNorm * (MAX_RADIUS - 0.55);
+      const rNorm = r / (RINGS - 1);
+      const rad = INNER_RADIUS + rNorm * (MAX_RADIUS - INNER_RADIUS);
       for (let s = 0; s < SECTORS; s++) {
         const idx = r * SECTORS + s;
         const angle = (s / SECTORS) * Math.PI * 2;
@@ -219,14 +329,9 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
         wavePositions[v3] = c * rad;
         wavePositions[v3 + 1] = 0;
         wavePositions[v3 + 2] = sn * rad;
-
-        waveColors[v3] = 0.0;
-        waveColors[v3 + 1] = 0.85;
-        waveColors[v3 + 2] = 0.78;
       }
     }
 
-    // Build wireframe index buffer (radial + concentric lines)
     const wireIndices: number[] = [];
     for (let r = 0; r < RINGS; r++) {
       for (let s = 0; s < SECTORS; s++) {
@@ -250,12 +355,11 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
     const waveWireMat = new THREE.LineBasicMaterial({
       vertexColors: true,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.46,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const waveWireMesh = new THREE.LineSegments(waveGeo, waveWireMat);
-    scene.add(waveWireMesh);
+    scene.add(new THREE.LineSegments(waveGeo, waveWireMat));
 
     const particleTex = createGlowParticleTexture();
     const wavePointsGeo = new THREE.BufferGeometry();
@@ -263,20 +367,19 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
     wavePointsGeo.setAttribute('color', waveColAttr);
 
     const wavePointsMat = new THREE.PointsMaterial({
-      size: 0.22,
+      size: 0.24,
       map: particleTex,
       vertexColors: true,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       sizeAttenuation: true,
     });
-    const wavePoints = new THREE.Points(wavePointsGeo, wavePointsMat);
-    scene.add(wavePoints);
+    scene.add(new THREE.Points(wavePointsGeo, wavePointsMat));
 
     // -------------------------------------------------------------------------
-    // 3. Sweeping Volumetric Radar Beam (Flat Sector + Vertical Light Curtain)
+    // 3. Sweeping Volumetric Radar Beam
     // -------------------------------------------------------------------------
     const sweepGroup = new THREE.Group();
     scene.add(sweepGroup);
@@ -284,10 +387,16 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
     const beamUniforms = {
       uAlert: { value: 0.0 },
       uActive: { value: 0.25 },
-      uTime: { value: 0.0 },
     };
 
-    const wedgeGeo = new THREE.RingGeometry(0.4, MAX_RADIUS, 48, 1, 0, Math.PI * 0.3);
+    const wedgeGeo = new THREE.RingGeometry(
+      INNER_RADIUS,
+      MAX_RADIUS,
+      48,
+      1,
+      0,
+      Math.PI * 0.28,
+    );
     wedgeGeo.rotateX(-Math.PI / 2);
 
     const wedgeMat = new THREE.ShaderMaterial({
@@ -311,13 +420,12 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
           float r = length(vPos) / 11.0;
           float angle = atan(-vPos.y, vPos.x);
           if (angle < 0.0) angle += 6.2831853;
-          float arc = 0.9424778; // 0.3 * PI
+          float arc = 0.8796459; // 0.28 * PI
           float tail = clamp(1.0 - (angle / arc), 0.0, 1.0);
-          float alpha = pow(tail, 2.4) * (1.0 - smoothstep(0.85, 1.02, r)) * (0.15 + 0.42 * uActive);
+          float alpha = pow(tail, 2.3) * (1.0 - smoothstep(0.86, 1.02, r)) * (0.14 + 0.42 * uActive);
           vec3 cyan = vec3(0.0, 0.96, 0.83);
           vec3 crimson = vec3(1.0, 0.165, 0.427);
           vec3 col = mix(cyan, crimson, uAlert * 0.85);
-          // Bright leading laser edge
           float edge = smoothstep(0.95, 1.0, tail) * 0.65;
           gl_FragColor = vec4(col + edge * 0.35, alpha + edge * 0.25 * uActive);
         }
@@ -327,9 +435,13 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
     beamWedge.position.y = 0.03;
     sweepGroup.add(beamWedge);
 
-    // Vertical holographic beam curtain on the leading edge (+X axis of sweepGroup)
-    const curtainGeo = new THREE.PlaneGeometry(MAX_RADIUS - 0.4, 2.1, 24, 1);
-    curtainGeo.translate((MAX_RADIUS + 0.4) * 0.5, 1.05, 0);
+    const curtainGeo = new THREE.PlaneGeometry(
+      MAX_RADIUS - INNER_RADIUS,
+      1.9,
+      24,
+      1,
+    );
+    curtainGeo.translate((MAX_RADIUS + INNER_RADIUS) * 0.5, 0.95, 0);
     const curtainMat = new THREE.ShaderMaterial({
       uniforms: beamUniforms,
       transparent: true,
@@ -353,68 +465,161 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
           vec3 cyan = vec3(0.0, 0.96, 0.83);
           vec3 crimson = vec3(1.0, 0.165, 0.427);
           vec3 col = mix(cyan, crimson, uAlert);
-          float alpha = vFade * rFade * (0.1 + 0.36 * uActive);
-          gl_FragColor = vec4(col, alpha);
+          gl_FragColor = vec4(col, vFade * rFade * (0.1 + 0.34 * uActive));
         }
       `,
     });
-    const beamCurtain = new THREE.Mesh(curtainGeo, curtainMat);
-    sweepGroup.add(beamCurtain);
+    sweepGroup.add(new THREE.Mesh(curtainGeo, curtainMat));
 
     // -------------------------------------------------------------------------
-    // 4. 3D Waterfall Spectrogram Ribbon Trailing Behind the Radar Sweep
+    // 4. 3D Target Lock Reticle + Laser Drop-Line + Floating Distance/Vel Tag
     // -------------------------------------------------------------------------
-    const wfVertices = WATERFALL_SLICES * WATERFALL_COLS;
-    const wfPositions = new Float32Array(wfVertices * 3);
-    const wfColors = new Float32Array(wfVertices * 3);
-    const wfHistory = new Float32Array(wfVertices); // stored heights 0..1
+    const targetGroup = new THREE.Group();
+    targetGroup.visible = false;
+    scene.add(targetGroup);
 
-    const wfIndices: number[] = [];
-    for (let s = 0; s < WATERFALL_SLICES - 1; s++) {
-      for (let c = 0; c < WATERFALL_COLS - 1; c++) {
-        const a = s * WATERFALL_COLS + c;
-        const b = s * WATERFALL_COLS + (c + 1);
-        const d = (s + 1) * WATERFALL_COLS + c;
-        const e = (s + 1) * WATERFALL_COLS + (c + 1);
-        wfIndices.push(a, d, b, b, d, e);
+    const reticleOuterGeo = new THREE.RingGeometry(0.48, 0.6, 32);
+    reticleOuterGeo.rotateX(-Math.PI / 2);
+    const reticleOuterMat = new THREE.MeshBasicMaterial({
+      color: 0xff2a6d,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    const reticleOuter = new THREE.Mesh(reticleOuterGeo, reticleOuterMat);
+    reticleOuter.position.y = 0.08;
+    targetGroup.add(reticleOuter);
+
+    const reticleInnerGeo = new THREE.RingGeometry(0.18, 0.28, 4);
+    reticleInnerGeo.rotateX(-Math.PI / 2);
+    const reticleInnerMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.95,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    const reticleInner = new THREE.Mesh(reticleInnerGeo, reticleInnerMat);
+    reticleInner.position.y = 0.09;
+    targetGroup.add(reticleInner);
+
+    const laserLineGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0.08, 0),
+      new THREE.Vector3(0, 2.35, 0),
+    ]);
+    const laserLineMat = new THREE.LineBasicMaterial({
+      color: 0xff2a6d,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+    });
+    const laserDropLine = new THREE.Line(laserLineGeo, laserLineMat);
+    targetGroup.add(laserDropLine);
+
+    const beaconOrb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.13, 12, 12),
+      new THREE.MeshBasicMaterial({ color: 0xff2a6d }),
+    );
+    beaconOrb.position.y = 2.35;
+    targetGroup.add(beaconOrb);
+
+    // Floating target tag canvas sprite
+    const tagCanvas = document.createElement('canvas');
+    tagCanvas.width = 360;
+    tagCanvas.height = 76;
+    const tagCtx = tagCanvas.getContext('2d');
+    const tagTex = new THREE.CanvasTexture(tagCanvas);
+    const tagSprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: tagTex,
+        transparent: true,
+        depthWrite: false,
+      }),
+    );
+    tagSprite.position.y = 2.95;
+    tagSprite.scale.set(3.4, 0.72, 1);
+    targetGroup.add(tagSprite);
+
+    let lastTagText = '';
+    const updateTargetTag = (text: string, isAlertTag: boolean) => {
+      if (!tagCtx || text === lastTagText) return;
+      lastTagText = text;
+      tagCtx.clearRect(0, 0, 360, 76);
+      tagCtx.fillStyle = 'rgba(12, 6, 18, 0.88)';
+      tagCtx.strokeStyle = isAlertTag
+        ? 'rgba(255, 42, 109, 0.9)'
+        : 'rgba(245, 158, 11, 0.85)';
+      tagCtx.lineWidth = 2.5;
+      tagCtx.beginPath();
+      tagCtx.roundRect(8, 8, 344, 60, 12);
+      tagCtx.fill();
+      tagCtx.stroke();
+
+      tagCtx.font = '700 24px "JetBrains Mono", monospace';
+      tagCtx.fillStyle = '#ffffff';
+      tagCtx.textAlign = 'center';
+      tagCtx.textBaseline = 'middle';
+      tagCtx.fillText(text, 180, 39);
+      tagTex.needsUpdate = true;
+    };
+
+    // -------------------------------------------------------------------------
+    // 5. Curved Vertical 3D Time-Range Waterfall Wall Behind Polar Radar Disc
+    // -------------------------------------------------------------------------
+    const wallVerts = WALL_ROWS * WALL_COLS;
+    const wallPositions = new Float32Array(wallVerts * 3);
+    const wallColors = new Float32Array(wallVerts * 3);
+    const wallHistory = new Float32Array(wallVerts);
+
+    const wallAngleStart = -Math.PI * 0.88; // left rear
+    const wallAngleEnd = -Math.PI * 0.12; // right rear
+
+    const wallIndices: number[] = [];
+    for (let r = 0; r < WALL_ROWS - 1; r++) {
+      for (let c = 0; c < WALL_COLS - 1; c++) {
+        const a = r * WALL_COLS + c;
+        const b = r * WALL_COLS + (c + 1);
+        const d = (r + 1) * WALL_COLS + c;
+        const e = (r + 1) * WALL_COLS + (c + 1);
+        wallIndices.push(a, d, b, b, d, e);
       }
     }
 
-    const wfGeo = new THREE.BufferGeometry();
-    const wfPosAttr = new THREE.BufferAttribute(wfPositions, 3);
-    const wfColAttr = new THREE.BufferAttribute(wfColors, 3);
-    wfGeo.setAttribute('position', wfPosAttr);
-    wfGeo.setAttribute('color', wfColAttr);
-    wfGeo.setIndex(wfIndices);
+    const wallGeo = new THREE.BufferGeometry();
+    const wallPosAttr = new THREE.BufferAttribute(wallPositions, 3);
+    const wallColAttr = new THREE.BufferAttribute(wallColors, 3);
+    wallGeo.setAttribute('position', wallPosAttr);
+    wallGeo.setAttribute('color', wallColAttr);
+    wallGeo.setIndex(wallIndices);
 
-    const wfMesh = new THREE.Mesh(
-      wfGeo,
+    const wallMesh = new THREE.Mesh(
+      wallGeo,
       new THREE.MeshBasicMaterial({
         vertexColors: true,
         transparent: true,
-        opacity: 0.42,
+        opacity: 0.45,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       }),
     );
-    scene.add(wfMesh);
+    scene.add(wallMesh);
 
-    // Ridge lines across each waterfall slice for crisp cyberpunk topography
-    const wfRidgeIndices: number[] = [];
-    for (let s = 0; s < WATERFALL_SLICES; s += 2) {
-      for (let c = 0; c < WATERFALL_COLS - 1; c++) {
-        const idx = s * WATERFALL_COLS + c;
-        wfRidgeIndices.push(idx, idx + 1);
+    const wallLineIndices: number[] = [];
+    for (let r = 0; r < WALL_ROWS; r += 2) {
+      for (let c = 0; c < WALL_COLS - 1; c++) {
+        const idx = r * WALL_COLS + c;
+        wallLineIndices.push(idx, idx + 1);
       }
     }
-    const wfRidgeGeo = new THREE.BufferGeometry();
-    wfRidgeGeo.setAttribute('position', wfPosAttr);
-    wfRidgeGeo.setAttribute('color', wfColAttr);
-    wfRidgeGeo.setIndex(wfRidgeIndices);
+    const wallLineGeo = new THREE.BufferGeometry();
+    wallLineGeo.setAttribute('position', wallPosAttr);
+    wallLineGeo.setAttribute('color', wallColAttr);
+    wallLineGeo.setIndex(wallLineIndices);
 
-    const wfRidgeLines = new THREE.LineSegments(
-      wfRidgeGeo,
+    const wallLines = new THREE.LineSegments(
+      wallLineGeo,
       new THREE.LineBasicMaterial({
         vertexColors: true,
         transparent: true,
@@ -423,10 +628,10 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
         depthWrite: false,
       }),
     );
-    scene.add(wfRidgeLines);
+    scene.add(wallLines);
 
     // -------------------------------------------------------------------------
-    // 5. Interactive Pointer Raycast (Demo Simulation Interaction)
+    // 6. Interactive Pointer Raycast (Demo Simulation Range & Motion Control)
     // -------------------------------------------------------------------------
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
@@ -452,27 +657,28 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
           const radialDelta = lastPointerDist - dist;
           lastPointerDist = dist;
           const shiftBias = Math.max(-1, Math.min(1, radialDelta * 2.5));
-          pointerCallbackRef.current?.(0.75, shiftBias);
+          const rangeCm = worldRadiusToRangeCm(dist);
+          pointerCallbackRef.current?.(0.8, shiftBias, rangeCm);
 
           if (pointerClearTimer !== null) window.clearTimeout(pointerClearTimer);
           pointerClearTimer = window.setTimeout(() => {
             pointerActive = false;
-            pointerCallbackRef.current?.(0, 0);
-          }, 350);
+            pointerCallbackRef.current?.(0, 0, null);
+          }, 420);
         }
       }
     };
 
     const handlePointerLeave = () => {
       pointerActive = false;
-      pointerCallbackRef.current?.(0, 0);
+      pointerCallbackRef.current?.(0, 0, null);
     };
 
     renderer.domElement.addEventListener('pointermove', handlePointerMove);
     renderer.domElement.addEventListener('pointerleave', handlePointerLeave);
 
     // -------------------------------------------------------------------------
-    // 6. Resize Observer
+    // 7. Resize Observer
     // -------------------------------------------------------------------------
     const handleResize = () => {
       if (!container) return;
@@ -486,14 +692,14 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
     resizeObserver.observe(container);
 
     // -------------------------------------------------------------------------
-    // 7. 60fps Animation Loop
+    // 8. 60fps Animation Loop
     // -------------------------------------------------------------------------
     let animId = 0;
     let sweepAngle = 0;
     let lastTime = performance.now();
-    let wfTick = 0;
-    const rippleWaves: { birth: number; strength: number; dirBias: number }[] = [];
-    let lastRippleSpawn = 0;
+    let wallTick = 0;
+    let targetAzimuth = Math.PI * 0.5;
+    let smoothTargetRadius = rangeCmToWorldRadius(80);
     const tempColor = new THREE.Color();
 
     const animate = (now: number) => {
@@ -503,143 +709,169 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
       const tSec = now * 0.001;
 
       const frame = frameRef.current;
-      const isActive = frame?.telemetry.isActive ?? false;
-      const motionEnergy = frame?.telemetry.motionEnergy ?? 0;
-      const direction = frame?.telemetry.direction ?? 'STATIC';
-      const excess = frame?.excess;
+      const tel = frame?.telemetry;
+      const isActive = tel?.isActive ?? false;
+      const motionEnergy = tel?.motionEnergy ?? 0;
+      const rangeProfile = frame?.rangeProfile;
 
-      // Advance radar sweep angle
-      const sweepSpeed = isActive ? 1.35 + motionEnergy * 1.15 : 0.35;
+      // Advance radar sweep
+      const sweepSpeed = isActive ? 1.45 + motionEnergy * 1.1 : 0.38;
       sweepAngle = (sweepAngle + dt * sweepSpeed) % (Math.PI * 2);
       sweepGroup.rotation.y = sweepAngle;
+      const beamWorldAngle =
+        (-sweepAngle % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
 
-      // Update shader uniforms
       const alertTarget =
-        frame?.telemetry.status === 'MOTION DETECTED'
+        tel?.status === 'MOTION DETECTED'
           ? Math.min(1, 0.45 + motionEnergy * 0.75)
           : 0;
       beamUniforms.uAlert.value += (alertTarget - beamUniforms.uAlert.value) * 0.14;
       beamUniforms.uActive.value +=
         ((isActive ? 1.0 : 0.25) - beamUniforms.uActive.value) * 0.08;
-      beamUniforms.uTime.value = tSec;
 
       // Center emitter beacon pulse
-      coreMesh.rotation.y += dt * (isActive ? 1.8 : 0.5);
-      coreMesh.rotation.x = Math.sin(tSec * 1.4) * 0.25;
-      const coreScale = 1 + motionEnergy * 0.45 + Math.sin(tSec * 4.5) * 0.06;
-      coreMesh.scale.setScalar(coreScale);
-      coreMat.color.copy(COLOR_CYAN).lerp(COLOR_CRIMSON, beamUniforms.uAlert.value);
+      coreMesh.rotation.y += dt * (isActive ? 1.9 : 0.5);
+      coreMesh.rotation.x = Math.sin(tSec * 1.4) * 0.22;
+      coreMesh.scale.setScalar(
+        1 + motionEnergy * 0.42 + Math.sin(tSec * 4.5) * 0.05,
+      );
+      coreMat.color
+        .copy(COLOR_CYAN)
+        .lerp(COLOR_CRIMSON, beamUniforms.uAlert.value);
       coreHaloMat.color.copy(coreMat.color);
-      coreHalo.scale.setScalar(1 + Math.sin(tSec * 3.2) * 0.12 + motionEnergy * 0.4);
+      coreHalo.scale.setScalar(
+        1 + Math.sin(tSec * 3.2) * 0.1 + motionEnergy * 0.35,
+      );
 
-      // Spawn physical echo shockwave ripples on motion spikes
-      if (isActive && motionEnergy > 0.22 && now - lastRippleSpawn > 240) {
-        lastRippleSpawn = now;
-        const dirBias =
-          direction === 'APPROACHING' ? 1 : direction === 'RECEDING' ? -1 : 0;
-        rippleWaves.push({
-          birth: tSec,
-          strength: Math.min(1.3, 0.55 + motionEnergy * 0.9),
-          dirBias,
-        });
-        if (rippleWaves.length > 6) rippleWaves.shift();
-      }
+      // Update 3D Target Lock Reticle
+      const hasRangeTarget =
+        isActive &&
+        tel?.distanceCm !== null &&
+        tel?.distanceCm !== undefined &&
+        (tel?.targetConfidence ?? 0) > 0.14;
+      const hasCwTarget =
+        isActive && tel?.mode === 'CW_DOPPLER' && motionEnergy > 0.2;
 
-      // Prune expired ripples
-      for (let i = rippleWaves.length - 1; i >= 0; i--) {
-        if (tSec - rippleWaves[i].birth > 2.4) {
-          rippleWaves.splice(i, 1);
+      if (hasRangeTarget || hasCwTarget) {
+        targetGroup.visible = true;
+        const desiredRadius =
+          hasRangeTarget && tel?.distanceCm != null
+            ? rangeCmToWorldRadius(tel.distanceCm)
+            : rangeCmToWorldRadius(40 + (1 - Math.min(1, motionEnergy)) * 130);
+        smoothTargetRadius += (desiredRadius - smoothTargetRadius) * 0.22;
+
+        // Track target gently along front-facing sector or pointer azimuth
+        if (pointerActive) {
+          targetAzimuth = Math.atan2(pointerWorldZ, pointerWorldX);
+        } else {
+          // Gentle slow arc scan in front hemisphere (+Z) so target motion path paints cleanly across the radar
+          targetAzimuth = Math.PI * 0.5 + Math.sin(tSec * 0.65) * 0.75;
         }
+
+        const tx = Math.cos(targetAzimuth) * smoothTargetRadius;
+        const tz = Math.sin(targetAzimuth) * smoothTargetRadius;
+        targetGroup.position.set(tx, 0, tz);
+
+        reticleOuter.rotation.z = tSec * 1.8;
+        reticleInner.rotation.z = -tSec * 2.6;
+        const pulse = 1 + Math.sin(tSec * 7.5) * 0.14;
+        reticleOuter.scale.setScalar(pulse);
+
+        const velMps = (tel?.velocityCms ?? 0) / 100;
+        const sign = velMps >= 0 ? '+' : '';
+        const labelText =
+          tel?.mode === 'FMCW_CHIRP' && tel.distanceCm !== null
+            ? `${tel.distanceCm.toFixed(1)} cm | ${sign}${velMps.toFixed(2)} m/s`
+            : `LOCK | ${sign}${velMps.toFixed(2)} m/s`;
+        updateTargetTag(labelText, tel?.status === 'MOTION DETECTED');
+      } else {
+        targetGroup.visible = false;
       }
 
-      // Deform 3D Radial Wave Field + Particle Terrain
+      // Exponential 3-second phosphor persistence decay factor
+      const decayFactor = Math.exp(-dt / 1.05);
+
+      // Update Persistent Phosphor Echo Trail + Thermal Heatmap Radial Terrain
       for (let r = 0; r < RINGS; r++) {
         const rNorm = r / (RINGS - 1);
-        // Map ring index to FFT Doppler bin window [16..112]
-        const fftIdx = Math.min(
-          WINDOW_BINS - 1,
-          Math.max(0, Math.round(16 + rNorm * 96)),
+        const worldR = INNER_RADIUS + rNorm * (MAX_RADIUS - INNER_RADIUS);
+        const profIdx = Math.min(
+          RANGE_PROFILE_BINS - 1,
+          Math.round(rNorm * (RANGE_PROFILE_BINS - 1)),
         );
-        const binEnergy = excess ? excess[fftIdx] : 0;
+        const binEnergy = isActive && rangeProfile ? rangeProfile[profIdx] : 0;
 
-        // Also sample symmetric Doppler energy for broad ring resonance
-        const mirrorIdx = WINDOW_BINS - 1 - fftIdx;
-        const symEnergy = excess ? Math.max(binEnergy, excess[mirrorIdx] * 0.65) : 0;
-
-        // Calculate concentric ripple sum at this radius
-        let rippleOffset = 0;
-        let rippleGlow = 0;
-        const worldR = 0.55 + rNorm * (MAX_RADIUS - 0.55);
-
-        for (let w = 0; w < rippleWaves.length; w++) {
-          const rw = rippleWaves[w];
-          const age = tSec - rw.birth;
-          const waveFront =
-            rw.dirBias >= 0
-              ? age * 6.5 // expanding outward
-              : MAX_RADIUS - age * 6.0; // converging inward if receding
-          const distToFront = worldR - waveFront;
-          const env = Math.exp(-(distToFront * distToFront) / 1.45) * Math.max(0, 1 - age / 2.4);
-          rippleOffset += Math.sin(distToFront * 3.1) * env * rw.strength * 1.15;
-          rippleGlow += env * rw.strength;
-        }
+        // Gaussian target ring boost when locked
+        const targetRingDist = targetGroup.visible
+          ? Math.abs(worldR - smoothTargetRadius)
+          : 99;
+        const targetRingBoost =
+          targetGroup.visible && targetRingDist < 1.15
+            ? Math.exp(-(targetRingDist * targetRingDist) / 0.36) * 0.75
+            : 0;
 
         for (let s = 0; s < SECTORS; s++) {
           const idx = r * SECTORS + s;
           const v3 = idx * 3;
           const angle = vertexAngle[idx];
 
-          // Angular difference behind radar sweep (-angle since sweepGroup rotates +Y)
-          // Note: in Three.js, rotation.y = theta places local +X at world angle -theta!
-          const beamWorldAngle = (-sweepAngle % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
           let dAngle = beamWorldAngle - angle;
           if (dAngle < 0) dAngle += Math.PI * 2;
+          const sweepHit = dAngle < 0.35 ? Math.pow(1 - dAngle / 0.35, 1.5) : 0;
           const sweepProximity =
             dAngle < 1.1 ? Math.pow(1 - dAngle / 1.1, 2.2) : 0;
 
-          // Subtle idle ambient breathing wave
-          const ambientWave =
-            Math.sin(worldR * 0.9 - tSec * 2.1 + angle * 2.0) * 0.06 +
-            Math.cos(worldR * 1.5 + tSec * 1.3) * 0.04;
+          // Decay existing phosphor heat (~3s persistence)
+          let heat = phosphorHeat[idx] * decayFactor;
 
-          // Localized pointer spike in demo mode
+          // Inject new reflection heat when sweep passes or around live target lock
+          if (isActive) {
+            const sweepInjection = binEnergy * (0.28 + sweepHit * 0.95);
+            let targetInjection = 0;
+            if (targetGroup.visible && targetRingBoost > 0.05) {
+              let td = Math.abs(angle - targetAzimuth);
+              if (td > Math.PI) td = Math.PI * 2 - td;
+              if (td < 0.38) {
+                targetInjection =
+                  targetRingBoost * Math.exp(-(td * td) / 0.045) * 0.9;
+              }
+            }
+            heat = Math.min(1.0, Math.max(heat, sweepInjection, targetInjection));
+          }
+
           let pointerBump = 0;
           if (pointerActive) {
             const px = vertexCos[idx] * worldR - pointerWorldX;
             const pz = vertexSin[idx] * worldR - pointerWorldZ;
             const pDistSq = px * px + pz * pz;
-            pointerBump = Math.exp(-pDistSq / 2.6) * 1.85;
+            pointerBump = Math.exp(-pDistSq / 2.2);
+            heat = Math.min(1.0, Math.max(heat, pointerBump * 0.95));
           }
 
-          // Directional Doppler spike near carrier/sidebands
-          const carrierProx = Math.exp(-Math.pow((rNorm - 0.5) * 4.5, 2));
-          const spike =
-            isActive
-              ? symEnergy * (1.55 + sweepProximity * 1.35) +
-                motionEnergy * carrierProx * (0.65 + Math.sin(angle * 6 + tSec * 7) * 0.35)
-              : 0;
+          phosphorHeat[idx] = heat;
 
-          const y =
-            ambientWave * (isActive ? 1.2 : 0.65) +
-            rippleOffset +
-            spike +
-            pointerBump;
+          const ambientWave =
+            Math.sin(worldR * 0.85 - tSec * 2.0 + angle * 2.0) * 0.055 +
+            Math.cos(worldR * 1.4 + tSec * 1.2) * 0.035;
 
-          wavePositions[v3 + 1] = y;
+          const elevation =
+            ambientWave * (isActive ? 1.15 : 0.65) +
+            heat * 1.75 +
+            binEnergy * sweepProximity * 0.85 +
+            pointerBump * 1.1;
 
-          // Color blending: Deep -> Cyan -> Blue -> Crimson alert
-          const alertMix = Math.min(
-            1,
-            symEnergy * 0.95 + rippleGlow * 0.7 + pointerBump * 0.5,
-          );
+          wavePositions[v3 + 1] = elevation;
+
           if (!isActive) {
-            tempColor.copy(COLOR_DEEP).lerp(COLOR_CYAN, 0.28 + sweepProximity * 0.45);
-          } else {
             tempColor
-              .copy(COLOR_DEEP)
-              .lerp(COLOR_CYAN, 0.32 + sweepProximity * 0.55 + Math.min(0.4, symEnergy))
-              .lerp(COLOR_BLUE, Math.min(0.45, Math.abs(y) * 0.25))
-              .lerp(COLOR_CRIMSON, alertMix);
+              .copy(COLOR_VOID)
+              .lerp(COLOR_CYAN, 0.22 + sweepProximity * 0.42);
+          } else {
+            applyThermalColor(
+              tempColor,
+              Math.max(heat, binEnergy * 0.7),
+              0.24 + sweepProximity * 0.4,
+            );
           }
 
           waveColors[v3] = tempColor.r;
@@ -652,63 +884,51 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
       waveColAttr.needsUpdate = true;
 
       // -----------------------------------------------------------------------
-      // Update 3D Waterfall Spectrogram Ribbon trailing behind the radar sweep
+      // Update Curved Vertical 3D Time-Range Waterfall Wall Behind Radar Disc
       // -----------------------------------------------------------------------
-      wfTick++;
-      if (wfTick % 2 === 0) {
-        // Shift history backward by 1 slice
-        for (let s = WATERFALL_SLICES - 1; s > 0; s--) {
-          const dstOffset = s * WATERFALL_COLS;
-          const srcOffset = (s - 1) * WATERFALL_COLS;
-          for (let c = 0; c < WATERFALL_COLS; c++) {
-            wfHistory[dstOffset + c] = wfHistory[srcOffset + c] * 0.985;
+      wallTick++;
+      if (wallTick % 2 === 0) {
+        // Scroll time rows upward (row 0 = newest, row WALL_ROWS-1 = oldest)
+        for (let r = WALL_ROWS - 1; r > 0; r--) {
+          const dst = r * WALL_COLS;
+          const src = (r - 1) * WALL_COLS;
+          for (let c = 0; c < WALL_COLS; c++) {
+            wallHistory[dst + c] = wallHistory[src + c] * 0.985;
           }
         }
-        // Write latest FFT Doppler spectrum into slice 0 (right at beam edge)
-        for (let c = 0; c < WATERFALL_COLS; c++) {
-          const fftBin = CARRIER_INDEX - 48 + c * 2;
-          const val = isActive && excess ? excess[fftBin] : 0;
-          wfHistory[c] = val;
+        for (let c = 0; c < WALL_COLS; c++) {
+          wallHistory[c] = isActive && rangeProfile ? rangeProfile[c] : 0;
         }
       }
 
-      const beamWorldAngle =
-        (-sweepAngle % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+      for (let r = 0; r < WALL_ROWS; r++) {
+        const rNorm = r / (WALL_ROWS - 1);
+        const y = 0.2 + rNorm * WALL_HEIGHT;
+        const fade = Math.pow(1 - rNorm * 0.72, 1.1);
 
-      for (let s = 0; s < WATERFALL_SLICES; s++) {
-        const sNorm = s / (WATERFALL_SLICES - 1);
-        // Trailing behind the leading sweep edge
-        const sliceAngle = beamWorldAngle - 0.04 - sNorm * WATERFALL_ARC_RAD;
-        const cosA = Math.cos(sliceAngle);
-        const sinA = Math.sin(sliceAngle);
-        const fade = Math.pow(1 - sNorm, 0.75);
-
-        for (let c = 0; c < WATERFALL_COLS; c++) {
-          const idx = s * WATERFALL_COLS + c;
+        for (let c = 0; c < WALL_COLS; c++) {
+          const idx = r * WALL_COLS + c;
           const v3 = idx * 3;
-          const cNorm = c / (WATERFALL_COLS - 1);
-          const rad = 1.8 + cNorm * (MAX_RADIUS - 2.1);
+          const cNorm = c / (WALL_COLS - 1);
+          const angle =
+            wallAngleStart + cNorm * (wallAngleEnd - wallAngleStart);
+          const val = wallHistory[idx];
 
-          const hVal = wfHistory[idx];
-          const y = 0.06 + hVal * 2.55 * fade;
+          // Protrude forward toward radar center on strong reflections
+          const rad = WALL_RADIUS - val * 1.45;
+          wallPositions[v3] = Math.cos(angle) * rad;
+          wallPositions[v3 + 1] = y;
+          wallPositions[v3 + 2] = Math.sin(angle) * rad;
 
-          wfPositions[v3] = cosA * rad;
-          wfPositions[v3 + 1] = y;
-          wfPositions[v3 + 2] = sinA * rad;
-
-          tempColor
-            .copy(COLOR_DEEP)
-            .lerp(COLOR_CYAN, 0.25 + fade * 0.45)
-            .lerp(COLOR_CRIMSON, Math.min(1, hVal * 1.25));
-
-          wfColors[v3] = tempColor.r * fade;
-          wfColors[v3 + 1] = tempColor.g * fade;
-          wfColors[v3 + 2] = tempColor.b * fade;
+          applyThermalColor(tempColor, val, isActive ? 0.25 : 0.14);
+          wallColors[v3] = tempColor.r * fade;
+          wallColors[v3 + 1] = tempColor.g * fade;
+          wallColors[v3 + 2] = tempColor.b * fade;
         }
       }
 
-      wfPosAttr.needsUpdate = true;
-      wfColAttr.needsUpdate = true;
+      wallPosAttr.needsUpdate = true;
+      wallColAttr.needsUpdate = true;
 
       controls.update();
       renderer.render(scene, camera);
@@ -724,8 +944,14 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
       resizeObserver.disconnect();
       controls.dispose();
       particleTex.dispose();
+      tagTex.dispose();
+      (tagSprite.material as THREE.Material).dispose();
+      labelSprites.forEach((sp) => {
+        sp.material.map?.dispose();
+        sp.material.dispose();
+      });
       gridGroup.traverse((obj) => {
-        if (obj instanceof THREE.Line || obj instanceof THREE.LineSegments || obj instanceof THREE.Mesh) {
+        if (obj instanceof THREE.Line || obj instanceof THREE.LineSegments) {
           obj.geometry.dispose();
           if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
           else obj.material.dispose();
@@ -742,9 +968,17 @@ export const SonarCanvas: React.FC<SonarCanvasProps> = ({
       wedgeMat.dispose();
       curtainGeo.dispose();
       curtainMat.dispose();
-      wfGeo.dispose();
-      (wfMesh.material as THREE.Material).dispose();
-      (wfRidgeLines.material as THREE.Material).dispose();
+      reticleOuterGeo.dispose();
+      reticleOuterMat.dispose();
+      reticleInnerGeo.dispose();
+      reticleInnerMat.dispose();
+      laserLineGeo.dispose();
+      laserLineMat.dispose();
+      beaconOrb.geometry.dispose();
+      (beaconOrb.material as THREE.Material).dispose();
+      wallGeo.dispose();
+      (wallMesh.material as THREE.Material).dispose();
+      (wallLines.material as THREE.Material).dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);

@@ -1,10 +1,16 @@
 import React, { useEffect, useRef } from 'react';
-import { CARRIER_INDEX, WINDOW_BINS } from '../audio/UltrasonicEngine';
-import type { SonarFrame } from '../types/sonar';
+import {
+  CARRIER_INDEX,
+  MAX_RANGE_CM,
+  MIN_RANGE_CM,
+  WINDOW_BINS,
+} from '../audio/UltrasonicEngine';
+import type { SonarFrame, SonarMode } from '../types/sonar';
 
 interface SpectrumScopeProps {
   frameRef: React.MutableRefObject<SonarFrame | null>;
   carrierHz: number;
+  mode: SonarMode;
   isActive: boolean;
 }
 
@@ -14,6 +20,7 @@ const MAX_DB = -15;
 export const SpectrumScope: React.FC<SpectrumScopeProps> = ({
   frameRef,
   carrierHz,
+  mode,
   isActive,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -43,7 +50,6 @@ export const SpectrumScope: React.FC<SpectrumScopeProps> = ({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cssW, cssH);
 
-      // Background grid
       ctx.fillStyle = 'rgba(3, 10, 18, 0.72)';
       ctx.fillRect(0, 0, cssW, cssH);
 
@@ -64,15 +70,17 @@ export const SpectrumScope: React.FC<SpectrumScopeProps> = ({
         ctx.stroke();
       }
 
-      // Center carrier crosshair
-      const centerX = cssW * 0.5;
-      ctx.strokeStyle = 'rgba(0, 245, 212, 0.25)';
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.moveTo(centerX, 0);
-      ctx.lineTo(centerX, cssH);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      // Center or range reticle
+      if (mode === 'CW_DOPPLER') {
+        const centerX = cssW * 0.5;
+        ctx.strokeStyle = 'rgba(0, 245, 212, 0.25)';
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(centerX, 0);
+        ctx.lineTo(centerX, cssH);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
 
       const frame = frameRef.current;
       if (!frame) return;
@@ -80,11 +88,11 @@ export const SpectrumScope: React.FC<SpectrumScopeProps> = ({
       const { spectrum, baseline, excess, telemetry } = frame;
       const dbToY = (db: number) => {
         const norm = (db - MIN_DB) / (MAX_DB - MIN_DB);
-        return cssH - 4 - Math.max(0, Math.min(1, norm)) * (cssH - 12);
+        return cssH - 4 - Math.max(0, Math.min(1, norm)) * (cssH - 14);
       };
 
-      // Draw calibrated baseline curve
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+      // Baseline static profile
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.38)';
       ctx.lineWidth = 1;
       ctx.setLineDash([2, 3]);
       ctx.beginPath();
@@ -97,21 +105,23 @@ export const SpectrumScope: React.FC<SpectrumScopeProps> = ({
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Highlight active Doppler sideband excess bars in crimson
+      // Highlight excess reflection energy bars
       if (telemetry.isActive) {
         for (let i = 0; i < WINDOW_BINS; i++) {
           const ex = excess[i];
-          if (ex > 0.08 && Math.abs(i - CARRIER_INDEX) > 2) {
+          const skipCenter =
+            mode === 'CW_DOPPLER' && Math.abs(i - CARRIER_INDEX) <= 3;
+          if (ex > 0.08 && !skipCenter) {
             const x = (i / (WINDOW_BINS - 1)) * cssW;
             const yTop = dbToY(spectrum[i]);
             const yBase = dbToY(baseline[i]);
-            ctx.fillStyle = `rgba(255, 42, 109, ${Math.min(0.65, ex * 0.75)})`;
+            ctx.fillStyle = `rgba(255, 42, 109, ${Math.min(0.68, ex * 0.78)})`;
             ctx.fillRect(x - 1.2, yTop, 2.4, Math.max(2, yBase - yTop));
           }
         }
       }
 
-      // Draw live FFT curve with subtle cyan area fill
+      // Live curve
       ctx.beginPath();
       for (let i = 0; i < WINDOW_BINS; i++) {
         const x = (i / (WINDOW_BINS - 1)) * cssW;
@@ -127,40 +137,73 @@ export const SpectrumScope: React.FC<SpectrumScopeProps> = ({
             ? '#00f5d4'
             : 'rgba(0, 245, 212, 0.45)';
       ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.65;
       ctx.stroke();
 
-      // Subtle fill beneath FFT curve
       ctx.lineTo(cssW, cssH);
       ctx.lineTo(0, cssH);
       ctx.closePath();
       const grad = ctx.createLinearGradient(0, 0, 0, cssH);
       if (telemetry.status === 'MOTION DETECTED') {
-        grad.addColorStop(0, 'rgba(255, 42, 109, 0.28)');
+        grad.addColorStop(0, 'rgba(255, 42, 109, 0.3)');
         grad.addColorStop(1, 'rgba(0, 245, 212, 0.02)');
       } else {
-        grad.addColorStop(0, 'rgba(0, 245, 212, 0.22)');
+        grad.addColorStop(0, 'rgba(0, 245, 212, 0.24)');
         grad.addColorStop(1, 'rgba(0, 245, 212, 0.01)');
       }
       ctx.fillStyle = grad;
       ctx.fill();
 
-      // Labels
-      ctx.font = '600 9px "JetBrains Mono", monospace';
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.75)';
-      ctx.textAlign = 'left';
-      ctx.fillText('RECEDE (-Δf)', 5, 11);
-      ctx.textAlign = 'right';
-      ctx.fillText('APPROACH (+Δf)', cssW - 5, 11);
+      // Target Lock Marker in FMCW mode
+      if (
+        mode === 'FMCW_CHIRP' &&
+        telemetry.isActive &&
+        telemetry.distanceCm !== null
+      ) {
+        const normX =
+          (telemetry.distanceCm - MIN_RANGE_CM) /
+          (MAX_RANGE_CM - MIN_RANGE_CM);
+        const markerX = Math.max(4, Math.min(cssW - 4, normX * cssW));
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(markerX, 14);
+        ctx.lineTo(markerX, cssH);
+        ctx.stroke();
 
-      ctx.textAlign = 'center';
-      ctx.fillStyle = isActive ? '#00f5d4' : 'rgba(0, 245, 212, 0.55)';
-      ctx.fillText(`${(carrierHz / 1000).toFixed(2)}kHz`, centerX, 11);
+        ctx.fillStyle = '#ff2a6d';
+        ctx.beginPath();
+        ctx.arc(markerX, 16, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Axis labels
+      ctx.font = '600 9px "JetBrains Mono", monospace';
+      if (mode === 'CW_DOPPLER') {
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.75)';
+        ctx.textAlign = 'left';
+        ctx.fillText('RECEDE (-Δf)', 5, 11);
+        ctx.textAlign = 'right';
+        ctx.fillText('APPROACH (+Δf)', cssW - 5, 11);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = isActive ? '#00f5d4' : 'rgba(0, 245, 212, 0.55)';
+        ctx.fillText(`${(carrierHz / 1000).toFixed(2)}kHz`, cssW * 0.5, 11);
+      } else {
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
+        ctx.textAlign = 'left';
+        ctx.fillText('10cm', 5, 11);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = isActive ? '#00f5d4' : 'rgba(0, 245, 212, 0.55)';
+        ctx.fillText('130cm ECHO PROFILE', cssW * 0.5, 11);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
+        ctx.fillText('250cm', cssW - 5, 11);
+      }
     };
 
     animId = requestAnimationFrame(renderScope);
     return () => cancelAnimationFrame(animId);
-  }, [frameRef, carrierHz, isActive]);
+  }, [frameRef, carrierHz, mode, isActive]);
 
   return (
     <div className="relative w-full h-[78px] sm:h-[88px] rounded-lg overflow-hidden border border-[#00f5d4]/25 bg-[#030a12]/80">
