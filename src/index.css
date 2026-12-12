@@ -1,0 +1,102 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Orbitron', ui-sans-serif, system-ui, sans-serif;
+    --font-ui: 'Rajdhani', ui-sans-serif, system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #03060c;
+    font-family: var(--font-ui);
+    overscroll-behavior: none;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tech {
+  font-family: var(--font-mono);
+}
+
+/* Cyberpunk tactical scanline + subtle vignette */
+.cyber-scanlines {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 245, 212, 0.025) 0px,
+    rgba(0, 245, 212, 0.025) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+.cyber-vignette {
+  background: radial-gradient(
+    circle at 50% 45%,
+    transparent 35%,
+    rgba(2, 5, 11, 0.55) 78%,
+    rgba(1, 3, 7, 0.92) 100%
+  );
+}
+
+/* Custom Range Slider */
+input[type='range'].sonar-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(15, 32, 48, 0.9);
+  border: 1px solid rgba(0, 245, 212, 0.25);
+  outline: none;
+}
+
+input[type='range'].sonar-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #00f5d4;
+  border: 2px solid #03060c;
+  box-shadow: 0 0 10px rgba(0, 245, 212, 0.85);
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+input[type='range'].sonar-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
+}
+
+input[type='range'].sonar-slider::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #00f5d4;
+  border: 2px solid #03060c;
+  box-shadow: 0 0 10px rgba(0, 245, 212, 0.85);
+  cursor: pointer;
+}
+
+@keyframes pulse-alert {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(255, 42, 109, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 18px 2px rgba(255, 42, 109, 0.45);
+  }
+}
+
+.animate-alert-glow {
+  animation: pulse-alert 1.1s ease-in-out infinite;
+}
