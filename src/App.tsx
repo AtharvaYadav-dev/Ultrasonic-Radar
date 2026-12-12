@@ -15,7 +15,11 @@ import {
   Volume2,
   Waves,
 } from 'lucide-react';
-import { CW_FFT_SIZE, UltrasonicEngine } from './audio/UltrasonicEngine';
+import {
+  CW_FFT_SIZE,
+  FMCW_FFT_SIZE,
+  UltrasonicEngine,
+} from './audio/UltrasonicEngine';
 import { SonarCanvas } from './components/SonarCanvas';
 import { SpectrumScope } from './components/SpectrumScope';
 import type { SonarFrame, SonarMode, SonarTelemetry } from './types/sonar';
@@ -29,13 +33,18 @@ const INITIAL_TELEMETRY: SonarTelemetry = {
   status: 'STANDBY',
   isActive: false,
   demoMode: false,
+  workletActive: false,
   carrierHz: DEFAULT_CARRIER_HZ,
   lockedCarrierHz: null,
   sensitivity: 1.8,
   snrDb: 0,
+  targetSnrDb: 0,
+  phaseLocked: false,
+  clutterFrozen: false,
   peakDbfs: -94,
   echoDeltaDb: 0,
   distanceCm: null,
+  phaseDisplacementMm: 0,
   targetConfidence: 0,
   dopplerShiftHz: 0,
   velocityCms: 0,
@@ -48,7 +57,7 @@ const INITIAL_TELEMETRY: SonarTelemetry = {
   calibrationProgress: 0,
   hardwareAttenuationWarning: false,
   sampleRate: 48000,
-  fftSize: CW_FFT_SIZE,
+  fftSize: FMCW_FFT_SIZE,
   binHz: 48000 / CW_FFT_SIZE,
   errorMessage: null,
 };
@@ -298,7 +307,7 @@ export function App() {
                 </div>
                 <div className="font-mono-tech text-[11px] sm:text-sm font-semibold text-[#00f5d4] truncate">
                   {mode === 'FMCW_CHIRP' && !isCalibrating
-                    ? '17.5-20.5k'
+                    ? '16.5-20.5k'
                     : `${telemetry.carrierHz.toLocaleString()} Hz`}
                 </div>
               </div>
@@ -462,9 +471,11 @@ export function App() {
 
               <div className="flex items-center gap-2">
                 <span className="font-mono-tech text-[10px] text-slate-400">
-                  {mode === 'CW_DOPPLER'
-                    ? `32K • ${telemetry.binHz.toFixed(1)}Hz`
-                    : `CHIRP 20ms • ${(telemetry.sampleRate / 1000).toFixed(1)}k`}
+                  {telemetry.workletActive
+                    ? `WORKLET ${(telemetry.sampleRate / 1000).toFixed(0)}k`
+                    : mode === 'CW_DOPPLER'
+                      ? `32K • ${telemetry.binHz.toFixed(1)}Hz`
+                      : `2K I/Q • 25ms`}
                 </span>
                 <button
                   type="button"
@@ -565,21 +576,29 @@ export function App() {
               >
                 {/* Live Oscilloscope (CW FFT or FMCW Range Impulse Profile) */}
                 <div>
-                  <div className="mb-1 flex items-center justify-between text-[10px] font-mono-tech text-slate-400">
-                    <span className="flex items-center gap-1">
-                      <Activity className="h-3 w-3 text-[#00f5d4]" />
+                  <div className="mb-1 flex items-center justify-between gap-1 text-[10px] font-mono-tech text-slate-400">
+                    <span className="flex items-center gap-1 truncate">
+                      <Activity className="h-3 w-3 text-[#00f5d4] shrink-0" />
                       {mode === 'CW_DOPPLER'
                         ? '32K DOPPLER FFT'
-                        : 'FMCW RANGE ECHO (10-250cm)'}
+                        : 'FMCW RANGE ECHO'}
                     </span>
-                    <span>
-                      ΔECHO:{' '}
-                      <strong className="text-slate-200">
-                        {telemetry.isActive
-                          ? `${telemetry.echoDeltaDb >= 0 ? '+' : ''}${telemetry.echoDeltaDb.toFixed(1)} dB`
-                          : '--'}
-                      </strong>
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {telemetry.phaseLocked && telemetry.isActive ? (
+                        <span className="rounded border border-[#00f5d4]/70 bg-[#00f5d4]/15 px-1.5 py-0.2 text-[9px] font-bold text-[#00f5d4] shadow-[0_0_10px_rgba(0,245,212,0.3)]">
+                          PHASE LOCKED // ±0.2cm
+                        </span>
+                      ) : (
+                        <span>
+                          ΔECHO:{' '}
+                          <strong className="text-slate-200">
+                            {telemetry.isActive
+                              ? `${telemetry.echoDeltaDb >= 0 ? '+' : ''}${telemetry.echoDeltaDb.toFixed(1)} dB`
+                              : '--'}
+                          </strong>
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <SpectrumScope
                     frameRef={frameRef}

@@ -1,9 +1,9 @@
 /**
  * Precision DSP utilities for ETHER-SONAR:
- * - Zero-allocation radix-2 Cooley-Tukey FFT (supports 8192 and 32768 points)
- * - Fast FFT cross-correlation & analytic envelope for FMCW chirp ranging
- * - 1D Kalman Filter for jitter-free distance & velocity tracking
- * - Parabolic sub-bin interpolation for sub-Hz / sub-cm precision
+ * - Zero-allocation radix-2 Cooley-Tukey FFT (supports 2048, 8192, and 32768 points)
+ * - 1D Kalman Filter for CW Doppler velocity smoothing
+ * - Alpha-Beta-Gamma Kinematic Tracker with outlier rejection (> 40 cm jump rejection)
+ * - Parabolic sub-bin interpolation for 0.1 cm / sub-Hz precision
  */
 
 export class Radix2FFT {
@@ -11,7 +11,6 @@ export class Radix2FFT {
   private readonly bitRev: Uint32Array;
   private readonly cosTable: Float32Array;
   private readonly sinTable: Float32Array;
-  private readonly hannWindow: Float32Array;
 
   constructor(size: number) {
     if ((size & (size - 1)) !== 0) {
@@ -22,7 +21,6 @@ export class Radix2FFT {
     const half = size >> 1;
     this.cosTable = new Float32Array(half);
     this.sinTable = new Float32Array(half);
-    this.hannWindow = new Float32Array(size);
 
     const bits = Math.round(Math.log2(size));
     for (let i = 0; i < size; i++) {
@@ -33,8 +31,6 @@ export class Radix2FFT {
         x >>= 1;
       }
       this.bitRev[i] = rev;
-      this.hannWindow[i] =
-        0.5 * (1 - Math.cos((2 * Math.PI * i) / (size - 1)));
     }
 
     for (let i = 0; i < half; i++) {
@@ -44,10 +40,6 @@ export class Radix2FFT {
     }
   }
 
-  /**
-   * In-place iterative radix-2 complex FFT.
-   * Set inverse = true for unnormalized IFFT (divide by size afterwards).
-   */
   public transform(
     re: Float32Array,
     im: Float32Array,
@@ -106,11 +98,6 @@ export class Radix2FFT {
     }
   }
 
-  /**
-   * Zero-padded Hann-windowed magnitude spectrum in dBFS.
-   * Reads `inputLen` samples from `timeData`, applies a Hann window over `inputLen`,
-   * zero-pads the rest up to `this.size`, runs FFT, and writes dBFS into `outDb` (length size/2).
-   */
   public computeZeroPaddedMagnitudeDb(
     timeData: Float32Array,
     inputLen: number,
@@ -124,9 +111,8 @@ export class Radix2FFT {
     reBuf.fill(0);
     imBuf.fill(0);
 
-    // Compute Hann window on the active `len` samples so zero-padding is smooth
     const invDenom = len > 1 ? (2 * Math.PI) / (len - 1) : 0;
-    const normFactor = 2.0 / Math.max(1, len * 0.5); // compensate for Hann coherent gain (0.5)
+    const normFactor = 2.0 / Math.max(1, len * 0.5);
 
     for (let i = 0; i < len; i++) {
       const w = 0.5 * (1 - Math.cos(invDenom * i));
@@ -144,10 +130,6 @@ export class Radix2FFT {
   }
 }
 
-/**
- * Parabolic (quadratic) interpolation around a discrete peak bin `k`.
- * Returns fractional bin offset in [-0.5, +0.5].
- */
 export function parabolicPeakOffset(
   yLeft: number,
   yCenter: number,
@@ -159,9 +141,6 @@ export function parabolicPeakOffset(
   return Math.max(-0.5, Math.min(0.5, delta));
 }
 
-/**
- * 1D Kalman Filter for smooth distance & velocity tracking without jitter.
- */
 export class KalmanFilter1D {
   private x = 0;
   private p = 1;
@@ -188,13 +167,8 @@ export class KalmanFilter1D {
       this.initialized = true;
       return this.x;
     }
-
-    // Higher confidence -> lower measurement noise R -> snappier tracking
     const r = this.rBase / Math.max(0.15, Math.min(2.0, confidence));
-
-    // Predict
     const pPred = this.p + this.q;
-    // Update
     const k = pPred / (pPred + r);
     this.x = this.x + k * (measurement - this.x);
     this.p = (1 - k) * pPred;
@@ -203,5 +177,114 @@ export class KalmanFilter1D {
 
   public get value(): number {
     return this.x;
+  }
+}
+
+/**
+ * Alpha-Beta-Gamma Kinematic Tracker with outlier rejection (> 40 cm jump in 60 ms).
+ * Fuses coarse parabolic range measurements with millimeter-level LLAP carrier phase deltas.
+ */
+export class AlphaBetaGammaFilter {
+  private x = 0;
+  private v = 0;
+  private a = 0;
+  private initialized = false;
+  private consecutiveOutliers = 0;
+
+  private readonly alpha: number;
+  private readonly beta: number;
+  private readonly gamma: number;
+  private readonly maxJumpCm: number;
+
+  constructor(
+    alpha = 0.42,
+    beta = 0.14,
+    gamma = 0.018,
+    maxJumpCm = 40,
+  ) {
+    this.alpha = alpha;
+    this.beta = beta;
+    this.gamma = gamma;
+    this.maxJumpCm = maxJumpCm;
+  }
+
+  public reset(initialPos = 0): void {
+    this.x = initialPos;
+    this.v = 0;
+    this.a = 0;
+    this.initialized = false;
+    this.consecutiveOutliers = 0;
+  }
+
+  public update(
+    measuredDistCm: number,
+    phaseDeltaCm: number,
+    dtSec = 0.06,
+    phaseLocked = false,
+  ): { positionCm: number; velocityCms: number } {
+    if (!Number.isFinite(measuredDistCm)) {
+      return { positionCm: this.x, velocityCms: this.v };
+    }
+
+    if (!this.initialized) {
+      this.x = measuredDistCm;
+      this.v = 0;
+      this.a = 0;
+      this.initialized = true;
+      this.consecutiveOutliers = 0;
+      return { positionCm: this.x, velocityCms: this.v };
+    }
+
+    const dt = Math.max(0.016, Math.min(0.18, dtSec));
+
+    // Predict next state
+    const xPred = this.x + this.v * dt + 0.5 * this.a * dt * dt;
+    const vPred = this.v + this.a * dt;
+
+    // Fuse LLAP millimeter phase tracking when SNR > 12 dB (phaseLocked)
+    // Phase displacement nudges the predicted position smoothly while coarse range anchors drift
+    const phaseGuidedMeas = phaseLocked
+      ? (this.x + phaseDeltaCm) * 0.65 + measuredDistCm * 0.35
+      : measuredDistCm;
+
+    const residual = phaseGuidedMeas - xPred;
+
+    // Outlier rejection: discard sudden > 40cm single-frame spikes unless sustained >= 3 frames
+    if (Math.abs(residual) > this.maxJumpCm) {
+      this.consecutiveOutliers++;
+      if (this.consecutiveOutliers < 3) {
+        // Coast smoothly on kinematic prediction
+        this.x = xPred;
+        this.v = vPred * 0.92;
+        this.a *= 0.85;
+        return { positionCm: this.x, velocityCms: this.v };
+      }
+      // Genuine target switch after 3 consecutive frames
+      this.x = measuredDistCm;
+      this.v = 0;
+      this.a = 0;
+      this.consecutiveOutliers = 0;
+      return { positionCm: this.x, velocityCms: this.v };
+    }
+
+    this.consecutiveOutliers = 0;
+
+    this.x = xPred + this.alpha * residual;
+    this.v = vPred + (this.beta / dt) * residual;
+    this.a = this.a + ((2 * this.gamma) / (dt * dt)) * residual;
+
+    // Clamp kinematic bounds safely
+    this.v = Math.max(-350, Math.min(350, this.v));
+    this.a = Math.max(-1200, Math.min(1200, this.a));
+
+    return { positionCm: this.x, velocityCms: this.v };
+  }
+
+  public get position(): number {
+    return this.x;
+  }
+
+  public get velocity(): number {
+    return this.v;
   }
 }
