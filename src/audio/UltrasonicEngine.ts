@@ -204,7 +204,11 @@ export class UltrasonicEngine {
       (window as unknown as { webkitAudioContext: typeof AudioContext })
         .webkitAudioContext;
 
-    if (!AudioCtx || !AudioCtx.prototype.audioWorklet) {
+    if (
+      !AudioCtx ||
+      !('audioWorklet' in AudioCtx.prototype) ||
+      typeof AudioWorkletNode === 'undefined'
+    ) {
       this.errorMessage =
         'AudioWorklet is not supported in this browser. Switch to Demo Simulation Mode.';
       this.isActive = false;
@@ -216,6 +220,9 @@ export class UltrasonicEngine {
 
       // Resume AudioContext synchronously inside user gesture for Mobile Safari & Chrome
       this.audioCtx = new AudioCtx({ latencyHint: 'interactive' });
+      if (!this.audioCtx.audioWorklet) {
+        throw new Error('AudioWorklet is unavailable on this AudioContext (requires HTTPS or localhost).');
+      }
       if (this.audioCtx.state === 'suspended') {
         await this.audioCtx.resume();
       }
@@ -233,7 +240,8 @@ export class UltrasonicEngine {
         await this.audioCtx.resume();
       }
 
-      await this.audioCtx.audioWorklet.addModule('/sonar-dsp-processor.js');
+      const workletUrl = `${import.meta.env.BASE_URL || '/'}sonar-dsp-processor.js`;
+      await this.audioCtx.audioWorklet.addModule(workletUrl);
 
       this.micSource = this.audioCtx.createMediaStreamSource(this.micStream);
       this.workletNode = new AudioWorkletNode(
